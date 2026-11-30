@@ -108,10 +108,11 @@ fn repo_kind(dot_git: &Path, is_dir: bool) -> RepoKind {
 /// down at most, never into `exclude` folders (lowercase names), symlinks or junctions, which
 /// on Windows can lead back into the tree. Repositories inside repositories are found too.
 ///
-/// With `skip_ignored`, a folder the enclosing repository ignores is not searched -- unless it is
-/// itself a repository: `MyProject/.gitignore` listing `/Backend/` is how a parent marks a nested
-/// repository and `Backend` is listed, but `tools/work/` ignored inside a repository is scratch
-/// space (throwaway test repositories, caches) and is neither listed nor walked.
+/// With `skip_ignored`, a folder a *nested* repository ignores is not searched, unless it is
+/// itself a repository: `tools/work/` ignored inside the `tools` repository is scratch space
+/// (throwaway test repositories, caches) and is neither listed nor walked. The workspace's own
+/// repository never hides anything: its `.gitignore` listing `/Backend/` or `/Services/` is how a
+/// parent keeps its nested repositories out of its history.
 pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: bool) -> Vec<ScannedRepo> {
     // The repository enclosing each queued folder (with its folder as the scan spells it, so
     // relative paths never depend on how libgit2 spells its workdir), shared by the folders below.
@@ -143,7 +144,12 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: 
                 children.push(entry.path());
             }
         }
-        if skip_ignored && let Some((repo, repo_dir)) = enclosing.as_deref() {
+        // The workspace's own repository is left out: its .gitignore is where people list their
+        // nested repositories and the folders holding them (`/services/`).
+        if skip_ignored
+            && let Some((repo, repo_dir)) = enclosing.as_deref()
+            && repo_dir.as_path() != root
+        {
             children.retain(|child| child.join(".git").exists() || !is_ignored(repo, repo_dir, child));
         }
         children.sort();
@@ -712,7 +718,8 @@ mod tests {
             init(&root.join(nested));
         }
         // The root marks its nested repositories as ignored, as D:\Projekti\WR does: still listed.
-        std::fs::write(root.join(".gitignore"), "/Backend/\n/Frontend/\n").unwrap();
+        // ... and the folders that hold them (`/Services/`, `/a/`): still searched.
+        std::fs::write(root.join(".gitignore"), "/Backend/\n/Frontend/\n/Services/\n/a/\n").unwrap();
         // A repository's ignored scratch folder with throwaway repositories: not listed.
         std::fs::write(root.join("Backend/.gitignore"), "/work/\n").unwrap();
         init(&root.join("Backend/work/test-1/repo"));
