@@ -420,6 +420,10 @@ pub struct Settings {
     /// [custom] Folder names the repository scan never enters (case-insensitive).
     #[serde(rename = "gitRepositoryScanExclude")]
     pub git_repository_scan_exclude: Vec<String>,
+    /// [custom] Also search folders the enclosing repository ignores (scratch and cache folders
+    /// often hold throwaway repositories). A folder that is itself a repository is always listed.
+    #[serde(rename = "gitRepositoryScanIgnoredFolders")]
+    pub git_repository_scan_ignored_folders: bool,
     #[serde(rename = "enableInlineGitBlame")]
     pub enable_inline_git_blame: bool,
     #[serde(rename = "telemetry")]
@@ -592,6 +596,7 @@ impl Default for Settings {
             language_servers: true,
             git_multi_repository: true,
             git_repository_scan_depth: 6.0,
+            git_repository_scan_ignored_folders: false,
             git_repository_scan_exclude: DEFAULT_REPOSITORY_SCAN_EXCLUDE.iter().map(|name| name.to_string()).collect(),
             enable_inline_git_blame: true,
             telemetry: false,

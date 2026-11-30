@@ -86,6 +86,8 @@ pub(crate) struct GitSettings {
     pub scan_depth: usize,
     /// [custom] Folder names the repository scan skips, lowercased.
     pub scan_exclude: Vec<String>,
+    /// [custom] Also search folders the enclosing repository ignores.
+    pub scan_ignored: bool,
 }
 
 impl GitSettings {
@@ -106,6 +108,7 @@ impl GitSettings {
             hidden_items: settings.hidden_git_sidebar_items.clone(),
             multi_repository: settings.git_multi_repository,
             scan_depth: settings.git_repository_scan_depth.clamp(1.0, 32.0) as usize,
+            scan_ignored: settings.git_repository_scan_ignored_folders,
             scan_exclude: settings.git_repository_scan_exclude.iter().map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty()).collect(),
         }
     }
@@ -607,7 +610,8 @@ impl GitPanel {
         if !self.embedded
             && (old.multi_repository != self.settings.multi_repository
                 || old.scan_depth != self.settings.scan_depth
-                || old.scan_exclude != self.settings.scan_exclude)
+                || old.scan_exclude != self.settings.scan_exclude
+                || old.scan_ignored != self.settings.scan_ignored)
         {
             self.scan_repositories(self.root.clone(), window, cx);
         }
@@ -1392,9 +1396,10 @@ impl GitPanel {
             let discover = self.discover.clone();
             let depth = self.settings.scan_depth;
             let exclude = self.settings.scan_exclude.clone();
+            let skip_ignored = !self.settings.scan_ignored;
             let task = cx.background_spawn(async move {
                 let started = web_time::Instant::now();
-                let scanned = multi_repo::scan(&root, depth, &exclude);
+                let scanned = multi_repo::scan(&root, depth, &exclude, skip_ignored);
                 let mut found: Vec<PathBuf> = scanned.iter().map(|repo| repo.path.clone()).collect();
                 if let Some(containing) = discover(&root).map(|repo| repo.root().to_path_buf())
                     && !found.iter().any(|path| multi_repo::same_path(path, &containing))

@@ -107,11 +107,18 @@ fn repo_kind(dot_git: &Path, is_dir: bool) -> RepoKind {
 /// Every folder under `root` (itself included) that holds a `.git`, breadth first: `depth` levels
 /// down at most, never into `exclude` folders (lowercase names), symlinks or junctions, which
 /// on Windows can lead back into the tree. Repositories inside repositories are found too.
-pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String]) -> Vec<ScannedRepo> {
+///
+/// With `skip_ignored`, a folder the enclosing repository ignores is not searched -- unless it is
+/// itself a repository: `MyProject/.gitignore` listing `/Backend/` is how a parent marks a nested
+/// repository and `Backend` is listed, but `tools/work/` ignored inside a repository is scratch
+/// space (throwaway test repositories, caches) and is neither listed nor walked.
+pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: bool) -> Vec<ScannedRepo> {
+    // The repository enclosing each queued folder, shared by every folder below it.
+    type Enclosing = Option<std::rc::Rc<git2::Repository>>;
     let mut found = Vec::new();
-    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut queue: std::collections::VecDeque<(PathBuf, usize, Enclosing)> = std::collections::VecDeque::from([(root.to_path_buf(), 0usize, None)]);
     let mut visited = 0;
-    while let Some((dir, level)) = queue.pop_front() {
+    while let Some((dir, level, mut enclosing)) = queue.pop_front() {
         if visited >= MAX_SCAN_DIRECTORIES {
             log::warn!("[git] repository scan stopped after {MAX_SCAN_DIRECTORIES} folders under {}", root.display());
             break;
@@ -124,6 +131,9 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String]) -> Vec<Scanned
             let Ok(file_type) = entry.file_type() else { continue };
             if name == ".git" {
                 found.push(ScannedRepo { path: dir.clone(), kind: repo_kind(&entry.path(), file_type.is_dir()) });
+                if skip_ignored {
+                    enclosing = git2::Repository::open(&dir).ok().map(std::rc::Rc::new);
+                }
                 continue;
             }
             // `file_type` does not follow links: a junction or symlink reads as neither a folder
@@ -132,10 +142,30 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String]) -> Vec<Scanned
                 children.push(entry.path());
             }
         }
+        if skip_ignored && let Some(repo) = enclosing.as_deref() {
+            children.retain(|child| child.join(".git").exists() || !is_ignored(repo, child));
+        }
         children.sort();
-        queue.extend(children.into_iter().map(|child| (child, level + 1)));
+        queue.extend(children.into_iter().map(|child| (child, level + 1, enclosing.clone())));
     }
     found
+}
+
+/// Whether `repo`'s ignore rules (its `.gitignore` files, `info/exclude`, the global excludes)
+/// leave out the folder `path`.
+fn is_ignored(repo: &git2::Repository, path: &Path) -> bool {
+    let Some(workdir) = repo.workdir() else { return false };
+    let (Ok(path), Ok(workdir)) = (dunce_like(path), dunce_like(workdir)) else { return false };
+    let Ok(relative) = path.strip_prefix(&workdir) else { return false };
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    !relative.is_empty() && repo.is_path_ignored(format!("{relative}/")).unwrap_or(false)
+}
+
+/// The scan's and libgit2's spellings of a path made comparable (`D:/a/b/` against `D:\a\b`).
+fn dunce_like(path: &Path) -> Result<PathBuf, ()> {
+    let text = path.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR);
+    let trimmed = text.trim_end_matches(std::path::MAIN_SEPARATOR);
+    Ok(PathBuf::from(if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_string() }))
 }
 
 /// The remembered repositories and folded sections of each workspace folder.
@@ -685,6 +715,11 @@ mod tests {
         for nested in ["Backend", "Frontend", "Documentation", "Services/ServiceA", "Services/ServiceB", "a/b/c/d/Deep"] {
             init(&root.join(nested));
         }
+        // The root marks its nested repositories as ignored, as D:\Projekti\WR does: still listed.
+        std::fs::write(root.join(".gitignore"), "/Backend/\n/Frontend/\n").unwrap();
+        // A repository's ignored scratch folder with throwaway repositories: not listed.
+        std::fs::write(root.join("Backend/.gitignore"), "/work/\n").unwrap();
+        init(&root.join("Backend/work/test-1/repo"));
         // Not entered: excluded folders, however deep.
         init(&root.join("node_modules/pkg"));
         init(&root.join("Backend/bin/Debug/stale"));
@@ -695,7 +730,7 @@ mod tests {
         git(&root.join("Backend"), &["worktree", "add", "-q", "-b", "feature", root.join("Backend-feature").to_str().unwrap()]);
 
         let exclude: Vec<String> = settings::DEFAULT_REPOSITORY_SCAN_EXCLUDE.iter().map(|name| name.to_lowercase()).collect();
-        let found = scan(&root, 6, &exclude);
+        let found = scan(&root, 6, &exclude, true);
         let names: Vec<(String, RepoKind)> = found
             .iter()
             .map(|repo| (repo.path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), repo.kind))
@@ -706,9 +741,13 @@ mod tests {
         assert!(names.contains(&("libs/library".to_string(), RepoKind::Submodule)), "{names:?}");
         assert!(names.contains(&("Backend-feature".to_string(), RepoKind::Worktree)), "{names:?}");
         assert!(!names.iter().any(|(name, _)| name.contains("node_modules") || name.contains("/bin/")), "{names:?}");
+        assert!(!names.iter().any(|(name, _)| name.contains("work/")), "ignored scratch repositories: {names:?}");
+        // With ignored folders searched, they are listed.
+        let everything = scan(&root, 6, &exclude, false);
+        assert!(everything.iter().any(|repo| repo.path.ends_with("repo")), "{everything:?}");
 
         // The depth limit holds.
-        let shallow = scan(&root, 2, &exclude);
+        let shallow = scan(&root, 2, &exclude, true);
         assert!(!shallow.iter().any(|repo| repo.path.ends_with("Deep")));
         assert!(shallow.iter().any(|repo| repo.path.ends_with("ServiceA")));
     }
