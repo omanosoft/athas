@@ -177,7 +177,10 @@ fn enabled(cx: &App) -> bool {
 /// requests, issues and runs in Athas. Called whenever the project in front may have changed.
 pub fn watch_notifications(root: Option<&Path>, cx: &mut App) {
     if !enabled(cx) {
-        cx.remove_global::<Inbox>();
+        // Never set when GitHub was already off at startup; removing a missing global panics.
+        if cx.has_global::<Inbox>() {
+            cx.remove_global::<Inbox>();
+        }
         notifications::set_loading(cx, NotificationCategory::GitHub, false);
         return;
     }
