@@ -113,8 +113,9 @@ fn repo_kind(dot_git: &Path, is_dir: bool) -> RepoKind {
 /// repository and `Backend` is listed, but `tools/work/` ignored inside a repository is scratch
 /// space (throwaway test repositories, caches) and is neither listed nor walked.
 pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: bool) -> Vec<ScannedRepo> {
-    // The repository enclosing each queued folder, shared by every folder below it.
-    type Enclosing = Option<std::rc::Rc<git2::Repository>>;
+    // The repository enclosing each queued folder (with its folder as the scan spells it, so
+    // relative paths never depend on how libgit2 spells its workdir), shared by the folders below.
+    type Enclosing = Option<std::rc::Rc<(git2::Repository, PathBuf)>>;
     let mut found = Vec::new();
     let mut queue: std::collections::VecDeque<(PathBuf, usize, Enclosing)> = std::collections::VecDeque::from([(root.to_path_buf(), 0usize, None)]);
     let mut visited = 0;
@@ -132,7 +133,7 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: 
             if name == ".git" {
                 found.push(ScannedRepo { path: dir.clone(), kind: repo_kind(&entry.path(), file_type.is_dir()) });
                 if skip_ignored {
-                    enclosing = git2::Repository::open(&dir).ok().map(std::rc::Rc::new);
+                    enclosing = git2::Repository::open(&dir).ok().map(|repo| std::rc::Rc::new((repo, dir.clone())));
                 }
                 continue;
             }
@@ -142,8 +143,8 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: 
                 children.push(entry.path());
             }
         }
-        if skip_ignored && let Some(repo) = enclosing.as_deref() {
-            children.retain(|child| child.join(".git").exists() || !is_ignored(repo, child));
+        if skip_ignored && let Some((repo, repo_dir)) = enclosing.as_deref() {
+            children.retain(|child| child.join(".git").exists() || !is_ignored(repo, repo_dir, child));
         }
         children.sort();
         queue.extend(children.into_iter().map(|child| (child, level + 1, enclosing.clone())));
@@ -152,20 +153,15 @@ pub(crate) fn scan(root: &Path, depth: usize, exclude: &[String], skip_ignored: 
 }
 
 /// Whether `repo`'s ignore rules (its `.gitignore` files, `info/exclude`, the global excludes)
-/// leave out the folder `path`.
-fn is_ignored(repo: &git2::Repository, path: &Path) -> bool {
-    let Some(workdir) = repo.workdir() else { return false };
-    let (Ok(path), Ok(workdir)) = (dunce_like(path), dunce_like(workdir)) else { return false };
-    let Ok(relative) = path.strip_prefix(&workdir) else { return false };
+/// leave out the folder `path`, which lies inside `repo_dir` (the repository's folder).
+fn is_ignored(repo: &git2::Repository, repo_dir: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(repo_dir) else { return false };
     let relative = relative.to_string_lossy().replace('\\', "/");
-    !relative.is_empty() && repo.is_path_ignored(format!("{relative}/")).unwrap_or(false)
-}
-
-/// The scan's and libgit2's spellings of a path made comparable (`D:/a/b/` against `D:\a\b`).
-fn dunce_like(path: &Path) -> Result<PathBuf, ()> {
-    let text = path.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR);
-    let trimmed = text.trim_end_matches(std::path::MAIN_SEPARATOR);
-    Ok(PathBuf::from(if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_string() }))
+    if relative.is_empty() {
+        return false;
+    }
+    // `dir/` matches folder-only patterns (`/work/`); plain `dir` the rest.
+    [format!("{relative}/"), relative].iter().any(|candidate| repo.is_path_ignored(candidate).unwrap_or(false))
 }
 
 /// The remembered repositories and folded sections of each workspace folder.
