@@ -1,0 +1,102 @@
+# [custom] Tests and the Windows release build of the customized Athas (fork omanosoft/athas).
+# Runs on the custom branches only; upstream's ci.yml / release workflows stay untouched.
+# The local machine's endpoint protection quarantines Cargo's build-script executables, so the
+# build that gets installed comes from here (download: Actions run > Artifacts, or the release).
+name: "Custom Windows build"
+
+on:
+  push:
+    branches: ["custom/**"]
+    tags: ["custom-v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: custom-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  ATHAS_IDENTITY: release
+  # libssh2 builds OpenSSL from source; Git Bash's perl lacks modules Configure needs.
+  OPENSSL_SRC_PERL: "C:/Strawberry/perl/bin/perl.exe"
+
+jobs:
+  test:
+    name: Unit tests (touched crates)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: custom-test
+          cache-on-failure: true
+      - name: Git identity for test repositories
+        shell: bash
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global protocol.file.allow always
+      - name: Test
+        shell: bash
+        run: cargo test -p athas-project -p athas-version-control -p git_panel -p settings -p lsp_client --lib
+
+  build:
+    name: Release build (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Version from UPSTREAM_BASE
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(head -n1 docs/custom/UPSTREAM_BASE | tr -d '\r')"
+          version="${base#v}"
+          perl -0pi -e 's/(\[workspace\.package\][^\[]*?version = ")[^"]+(")/${1}'"$version"'${2}/s' Cargo.toml
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: custom-release
+          cache-on-failure: true
+      - name: Build
+        shell: bash
+        run: cargo build --release -p athas -p cli
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "athas-${{ steps.meta.outputs.version }}-custom-windows-x64"
+          $dist = "dist/$name"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item target/release/athas.exe, target/release/athas-cli.exe $dist
+          Copy-Item LICENSE "$dist/LICENSE.txt"
+          Copy-Item docs/custom/README-CUSTOM.md $dist
+          @{ version = "${{ steps.meta.outputs.version }}"; commit = "${{ steps.meta.outputs.commit }}"; built = (Get-Date).ToString('s'); profile = 'release' } | ConvertTo-Json | Set-Content -Encoding utf8 "$dist/BUILD-INFO.json"
+          Compress-Archive -Path "$dist/*" -DestinationPath "dist/$name.zip"
+          "NAME=$name" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.zip
+          retention-days: 30
+      - name: Release (tags custom-v*)
+        if: startsWith(github.ref, 'refs/tags/custom-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/$NAME.zip" --title "$GITHUB_REF_NAME" --notes-file docs/custom/RELEASE-NOTES.md || \
+          gh release upload "$GITHUB_REF_NAME" "dist/$NAME.zip" --clobber

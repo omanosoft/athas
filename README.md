@@ -1,3 +1,7 @@
+> **Customized Windows build** (fork `omanosoft/athas`, branch `custom/windows`): multi-repository
+> Source Control, no console-window popups, event-driven Git refresh, lean profile. See
+> [docs/custom/README-CUSTOM.md](docs/custom/README-CUSTOM.md). Upstream: https://github.com/athasdev/athas
+
 <div align="center">
   <img src=".github/assets/logo.png" alt="Athas" width="120">
   <h1>Athas</h1>
