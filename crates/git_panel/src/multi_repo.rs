@@ -222,7 +222,8 @@ impl GitPanel {
             if self.children.iter().any(|child| child.key == key) {
                 continue;
             }
-            self.children.push(self.new_child(key, repo.path, repo.kind, window, cx));
+            let child = self.new_child(key, repo.path, repo.kind, window, cx);
+            self.children.push(child);
             changed = true;
         }
         if changed {
@@ -324,7 +325,7 @@ impl GitPanel {
                     return;
                 }
                 while let Some(mut batch) = receiver.next().await {
-                    while let Ok(Some(more)) = receiver.try_next() {
+                    while let Ok(more) = receiver.try_recv() {
                         batch.rescan |= more.rescan;
                         batch.git_changed |= more.git_changed;
                         batch.changes.extend(more.changes);
