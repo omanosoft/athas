@@ -3531,15 +3531,18 @@ name = "git_panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "athas-project",
  "athas-version-control",
  "dirs 6.0.0",
  "extensions",
+ "futures",
  "git2 0.20.4",
  "git_diff",
  "gpui",
  "gpui_platform",
  "image",
  "keymap",
+ "log",
  "notifications",
  "palette",
  "paths",
@@ -5441,6 +5444,7 @@ dependencies = [
  "ropey",
  "serde",
  "serde_json",
+ "settings",
  "tempfile",
  "wasm-bindgen-futures",
 ]
