@@ -135,6 +135,10 @@ impl LspStore {
     /// Opens a file in its language server (starting it on first use). The editor keeps the
     /// document and sends its edits through it; dropping it closes the file.
     pub fn open_document(&mut self, path: &Path, text: &Rope, project_root: Option<&Path>, cx: &mut Context<Self>) -> Result<Arc<Document>, OpenError> {
+        // [custom] With language servers off no server process starts for any file.
+        if cx.try_global::<settings::SettingsStore>().is_some() && !settings::get(cx).language_servers {
+            return Err(OpenError::Unsupported);
+        }
         let result = self.manager.open(path, text, project_root);
         if let Err(OpenError::NotInstalled { server }) = &result
             && let Some(hook) = cx.try_global::<MissingServerHook>().cloned()

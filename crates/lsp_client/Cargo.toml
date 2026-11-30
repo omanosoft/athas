@@ -18,6 +18,8 @@ futures = "0.3"
 parking_lot = "0.12"
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 lsp-types = "0.95"
+# [custom] The `languageServers` switch.
+settings = { path = "../settings" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 athas_project = { package = "athas-project", path = "../../core/project" }
