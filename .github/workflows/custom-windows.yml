@@ -45,6 +45,8 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.invalid"
           git config --global protocol.file.allow always
+          # The tests write LF files and compare them after git rewrote them.
+          git config --global core.autocrlf false
       # athas-project: only the watcher's classification and batching (changed here). Its
       # path_guard / ide_recents tests and one watcher integration test fail on Windows in
       # upstream already (they compare \?\-prefixed or "src/a.rs"-joined paths); see
@@ -54,7 +56,16 @@ jobs:
         run: cargo test -p athas-project --lib -- watcher::ignore_rules watcher::batch watcher::types
       - name: Test (version control, git panel, settings, language servers)
         shell: bash
-        run: cargo test --no-fail-fast -p athas-version-control -p git_panel -p settings -p lsp_client --lib
+        # Skipped: upstream tests that assume Unix paths (`/project/src/main.rs`, `libs/one`) or no
+        # `\?\` prefix; they fail on Windows without this fork's changes too.
+        run: >
+          cargo test --no-fail-fast -p athas-version-control -p git_panel -p settings -p lsp_client --lib --
+          --skip git::provider_path::tests::lists_worktrees_with_local_paths_unchanged
+          --skip model::tests::finds_nested_repositories
+          --skip edit::tests::flattens_changes_and_operations
+          --skip diagnostics::tests::merges_servers_and_maps_severities
+          --skip tests::manager_syncs_documents_with_a_server
+          --skip tests::workspace_symbols_are_flattened_and_deduplicated
 
   build:
     name: Release build (x86_64)

@@ -77,11 +77,16 @@ fn stashes_with_libgit2(repo: &Repository) -> Vec<GitStash> {
 
 /// A git time as `%aI` prints it (strict ISO 8601 with the author's offset).
 fn iso_date(time: git2::Time) -> String {
-   let offset = chrono::FixedOffset::east_opt(time.offset_minutes() * 60)
-      .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset"));
-   chrono::DateTime::from_timestamp(time.seconds(), 0)
-      .map(|date| date.with_timezone(&offset).to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
-      .unwrap_or_default()
+   let Some(utc) = chrono::DateTime::from_timestamp(time.seconds(), 0) else {
+      return String::new();
+   };
+   // git writes UTC as `Z`, other offsets as `+01:00`.
+   match chrono::FixedOffset::east_opt(time.offset_minutes() * 60) {
+      Some(offset) if time.offset_minutes() != 0 => utc
+         .with_timezone(&offset)
+         .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+      _ => utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+   }
 }
 
 fn _git_get_stashes(repo_path: String) -> Result<Vec<GitStash>> {
